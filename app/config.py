@@ -1,16 +1,18 @@
 """App settings, read from environment variables (Railway → Variables)."""
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     app_name: str = "Shine Platform"
     # Railway MySQL gives "mysql://user:pass@host:port/railway"; we convert it for PyMySQL.
-    database_url: str = "sqlite:///./local.db"
+    # Uses DATABASE_URL, or MYSQL_URL if that is what Railway's "connect a database" added.
+    database_url: str = Field(default="sqlite:///./local.db",
+                              validation_alias=AliasChoices("DATABASE_URL", "MYSQL_URL", "database_url"))
 
     jwt_secret: str = "change-me"
     jwt_expire_minutes: int = 720
