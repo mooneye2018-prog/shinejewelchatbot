@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin Dashboard</title>
+<script src="/static/chart.umd.js"></script>
+<style>
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,Arial,sans-serif;background:#f5f6f8;color:#1a1a1a}
+  #login{max-width:320px;margin:12vh auto;background:#fff;padding:28px;border-radius:12px;box-shadow:0 4px 20px rgba(0,0,0,.08)}
+  input,select{padding:9px;border:1px solid #d9d9de;border-radius:8px;font-size:14px}
+  #login input{width:100%;margin:6px 0}
+  button{background:#1f3864;color:#fff;border:0;border-radius:8px;padding:8px 12px;cursor:pointer;font-size:13px}
+  button.ghost{background:#eef1f6;color:#1f3864}
+  header{background:#1f3864;color:#fff;padding:14px 22px;display:flex;justify-content:space-between;align-items:center}
+  nav{display:flex;gap:4px;padding:10px 22px;background:#fff;border-bottom:1px solid #e6e6ea;flex-wrap:wrap}
+  nav button{background:none;color:#444} nav button.on{background:#1f3864;color:#fff}
+  section{padding:20px 22px;display:none} section.on{display:block}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}
+  .card{background:#fff;border-radius:10px;padding:14px 16px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+  .card .v{font-size:24px;font-weight:700;margin-top:4px} .card .l{font-size:12px;color:#666}
+  .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}
+  .box{background:#fff;border-radius:10px;padding:14px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+  table{width:100%;border-collapse:collapse;background:#fff;font-size:13px}
+  th,td{padding:8px 10px;border-bottom:1px solid #eee;text-align:left;vertical-align:top}
+  th{background:#f0f2f6;font-weight:600;position:sticky;top:0}
+  .tablewrap{overflow:auto;max-height:65vh;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+  .bar{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+  .pill{padding:2px 8px;border-radius:10px;font-size:12px;background:#eee}
+  .processed{background:#e3f5e8;color:#11662f}.failed{background:#fff3d6;color:#8a5a00}.dead{background:#fde2e2;color:#a00}.received{background:#e7eefc;color:#1f3864}
+  .err{color:#b00020;font-size:13px} .muted{color:#777;font-size:12px}
+</style>
+</head>
+<body>
+<div id="login">
+  <h2 style="margin-top:0">Admin Dashboard</h2>
+  <input id="email" type="email" placeholder="Email"><input id="password" type="password" placeholder="Password">
+  <button id="loginBtn" style="width:100%">Log in</button><div class="err" id="loginErr"></div>
+</div>
+<div id="app" style="display:none">
+  <header><b>Admin Dashboard</b><span><span id="who"></span> &nbsp;<button class="ghost" id="logout">Log out</button></span></header>
+  <nav id="tabs"></nav>
+  <section id="overview">
+    <div class="cards" id="cards"></div>
+    <div class="charts">
+      <div class="box"><b>Chat messages per day</b><canvas id="cMsgs" height="160"></canvas></div>
+      <div class="box"><b>Orders &amp; revenue per day</b> <select id="cur"></select><canvas id="cOrders" height="160"></canvas></div>
+      <div class="box"><b>Webhook deliveries by status</b><canvas id="cWh" height="160"></canvas></div>
+    </div>
+  </section>
+  <section id="orders"><div class="bar"><span class="muted" id="ordersInfo"></span></div><div class="tablewrap" id="ordersT"></div><div class="bar" id="ordersP"></div></section>
+  <section id="chats"><div class="tablewrap" id="chatsT"></div><div class="bar" id="chatsP"></div></section>
+  <section id="webhooks">
+    <div class="bar">Status <select id="whStatus"><option value="">All</option><option>received</option><option>processed</option><option>failed</option><option>dead</option></select>
+      <button id="replayDead" class="admin-only">Replay all dead events</button><span id="whMsg" class="muted"></span></div>
+    <div class="tablewrap" id="whT"></div><div class="bar" id="whP"></div></section>
+  <section id="users"><div class="tablewrap" id="usersT"></div></section>
+  <section id="data"><div class="bar">Table <select id="tblSel"></select></div><div class="tablewrap" id="dataT"></div><div class="bar" id="dataP"></div></section>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let token = localStorage.getItem("admin_token"), me = null, charts = {};
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmtDate = s => s ? new Date(s + (s.endsWith("Z") ? "" : "Z")).toLocaleString() : "";
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {"Content-Type": "application/json", Authorization: "Bearer " + token}});
+  if (r.status === 401) { logout(); throw new Error("Session expired"); }
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(typeof e.detail === "string" ? e.detail : "Error " + r.status); }
+  return r.json();
+}
+async function login() {
+  $("loginErr").textContent = "";
+  const r = await fetch("/api/auth/login", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({email: $("email").value, password: $("password").value})});
+  const d = await r.json();
+  if (!r.ok) return $("loginErr").textContent = typeof d.detail === "string" ? d.detail : "Login failed";
+  if (d.role === "user") return $("loginErr").textContent = "This account has no dashboard access (needs admin or viewer role).";
+  token = d.access_token; localStorage.setItem("admin_token", token); start();
+}
+function logout() { localStorage.removeItem("admin_token"); location.reload(); }
+
+function table(el, cols, rows) {
+  $(el).innerHTML = "<table><thead><tr>" + cols.map(c => `<th>${esc(c)}</th>`).join("") + "</tr></thead><tbody>" +
+    (rows.length ? rows.map(r => "<tr>" + r.map(v => `<td>${v}</td>`).join("") + "</tr>").join("") : `<tr><td colspan="${cols.length}" class="muted">No data yet</td></tr>`) + "</tbody></table>";
+}
+function pager(el, d, load) {
+  const pages = Math.max(1, Math.ceil(d.total / d.page_size));
+  $(el).innerHTML = `<button class="ghost" ${d.page <= 1 ? "disabled" : ""}>‹ Prev</button><span class="muted">Page ${d.page} of ${pages} · ${d.total} rows</span><button class="ghost" ${d.page >= pages ? "disabled" : ""}>Next ›</button>`;
+  const [p, n] = $(el).querySelectorAll("button"); p.onclick = () => load(d.page - 1); n.onclick = () => load(d.page + 1);
+}
+function chart(id, cfg) { if (charts[id]) charts[id].destroy(); charts[id] = new Chart($(id), cfg); }
+
+async function loadOverview() {
+  const o = await api("/api/admin/stats/overview");
+  const rev = Object.entries(o.revenue_30d_by_currency).map(([c, v]) => `${c} ${Number(v).toLocaleString()}`).join("<br>") || "0";
+  const wh = o.webhooks_by_status;
+  $("cards").innerHTML = [["Users", o.users], ["Conversations", o.conversations], ["Messages (24h)", o.messages_24h],
+    ["Orders (30 days)", o.orders_30d], ["Revenue (30 days)", rev], ["Dead webhooks", wh.dead || 0]]
+    .map(([l, v]) => `<div class="card"><div class="l">${l}</div><div class="v">${v}</div></div>`).join("");
+  const m = await api("/api/admin/stats/messages-daily?days=14");
+  chart("cMsgs", {type: "line", data: {labels: m.map(p => p.date.slice(5)), datasets: [{label: "Messages", data: m.map(p => p.count), borderColor: "#1f3864", tension: .3}]}, options: {plugins: {legend: {display: false}}}});
+  const curs = Object.keys(o.revenue_30d_by_currency);
+  if (!$("cur").options.length) { $("cur").innerHTML = curs.map(c => `<option>${esc(c)}</option>`).join(""); $("cur").onchange = loadOrdersChart; }
+  loadOrdersChart();
+  chart("cWh", {type: "doughnut", options: {aspectRatio: 1.8}, data: {labels: Object.keys(wh), datasets: [{data: Object.values(wh),
+    backgroundColor: Object.keys(wh).map(s => ({processed: "#2e9e5b", failed: "#e0a100", dead: "#d33", received: "#5b7bd5"}[s] || "#999"))}]}});
+}
+async function loadOrdersChart() {
+  const cur = $("cur").value; const d = await api("/api/admin/stats/orders-daily?days=30" + (cur ? "&currency=" + encodeURIComponent(cur) : ""));
+  chart("cOrders", {data: {labels: d.map(p => p.date.slice(5)), datasets: [
+    {type: "bar", label: "Revenue" + (cur ? " (" + cur + ")" : ""), data: d.map(p => Number(p.value)), backgroundColor: "#9db3e6", yAxisID: "y"},
+    {type: "line", label: "Orders", data: d.map(p => p.count), borderColor: "#1f3864", yAxisID: "y1"}]},
+    options: {scales: {y: {position: "left"}, y1: {position: "right", grid: {drawOnChartArea: false}}}}});
+}
+async function loadOrders(page = 1) {
+  const d = await api(`/api/admin/orders?page=${page}&page_size=25`);
+  table("ordersT", ["Order", "Store", "Date", "Customer", "Total", "Payment", "Fulfilment", "Cancelled"],
+    d.items.map(o => [esc(o.order_name), esc(o.shop_domain), fmtDate(o.ordered_at), esc(o.email), `${esc(o.currency)} ${Number(o.total_price).toLocaleString()}`,
+      esc(o.financial_status), esc(o.fulfillment_status || "unfulfilled"), o.cancelled ? "Yes" : ""]));
+  pager("ordersP", d, loadOrders);
+}
+async function loadChats(page = 1) {
+  const d = await api(`/api/admin/conversations?page=${page}&page_size=25`);
+  table("chatsT", ["ID", "Title", "User", "Messages", "Last activity"], d.items.map(c => [c.id, esc(c.title), esc(c.user_email), c.message_count, fmtDate(c.updated_at)]));
+  pager("chatsP", d, loadChats);
+}
+async function loadWebhooks(page = 1) {
+  const st = $("whStatus").value; const d = await api(`/api/admin/webhooks?page=${page}&page_size=25` + (st ? "&status=" + st : ""));
+  const admin = me.role === "admin";
+  table("whT", ["ID", "Source", "Topic", "Status", "Attempts", "Next retry", "Last error", "Received", ""], d.items.map(e => [e.id, esc(e.source), esc(e.topic),
+    `<span class="pill ${e.status}">${e.status}</span>`, e.attempts, fmtDate(e.next_retry_at), esc((e.last_error || "").slice(0, 120)), fmtDate(e.received_at),
+    admin && e.status !== "processed" ? `<button data-id="${e.id}" class="replay">Replay</button>` : ""]));
+  document.querySelectorAll(".replay").forEach(b => b.onclick = async () => {
+    const r = await api(`/api/admin/webhooks/${b.dataset.id}/replay`, {method: "POST"});
+    $("whMsg").textContent = r.processed ? "Replayed successfully" : "Still failing – see last error"; loadWebhooks(d.page);
+  });
+  pager("whP", d, loadWebhooks);
+}
+async function loadUsers() {
+  const d = await api("/api/admin/users?page_size=200");
+  table("usersT", ["ID", "Email", "Role", "Active", "Created"], d.items.map(u => [u.id, esc(u.email),
+    `<select data-id="${u.id}" class="role">${["user", "viewer", "admin"].map(r => `<option ${r === u.role ? "selected" : ""}>${r}</option>`).join("")}</select>`,
+    `<input type="checkbox" data-id="${u.id}" class="active" ${u.is_active ? "checked" : ""}>`, fmtDate(u.created_at)]));
+  document.querySelectorAll(".role").forEach(s => s.onchange = () => api(`/api/admin/users/${s.dataset.id}`, {method: "PATCH", body: JSON.stringify({role: s.value})}).catch(e => { alertLike(e); loadUsers(); }));
+  document.querySelectorAll(".active").forEach(c => c.onchange = () => api(`/api/admin/users/${c.dataset.id}`, {method: "PATCH", body: JSON.stringify({is_active: c.checked})}).catch(e => { alertLike(e); loadUsers(); }));
+}
+function alertLike(e) { $("usersT").insertAdjacentHTML("beforebegin", `<div class="err">${esc(e.message)}</div>`); }
+async function loadData(page = 1) {
+  const name = $("tblSel").value; if (!name) return $("dataT").innerHTML = '<p class="muted">No tables configured. Set EXISTING_TABLES on Railway.</p>';
+  const d = await api(`/api/admin/tables/${encodeURIComponent(name)}?page=${page}&page_size=50`);
+  table("dataT", d.columns, d.rows.map(r => r.map(v => esc(v))));
+  pager("dataP", d, loadData);
+}
+const TABS = [["overview", "Overview", loadOverview], ["orders", "Orders", loadOrders], ["chats", "Chats", loadChats],
+  ["webhooks", "Webhooks", loadWebhooks], ["users", "Users", loadUsers, "admin"], ["data", "My Data", async () => {
+    if (!$("tblSel").options.length) { const t = await api("/api/admin/tables"); $("tblSel").innerHTML = t.map(x => `<option>${esc(x)}</option>`).join(""); $("tblSel").onchange = () => loadData(1); }
+    loadData(1); }]];
+function show(id) {
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === id));
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.id === id));
+  TABS.find(t => t[0] === id)[2]().catch(e => $(id).insertAdjacentHTML("afterbegin", `<div class="err">${esc(e.message)}</div>`));
+}
+async function start() {
+  me = await api("/api/auth/me");
+  if (me.role === "user") return logout();
+  $("who").textContent = `${me.email} (${me.role})`; $("login").style.display = "none"; $("app").style.display = "block";
+  $("tabs").innerHTML = TABS.filter(t => !t[3] || t[3] === me.role).map(t => `<button data-id="${t[0]}">${t[1]}</button>`).join("");
+  document.querySelectorAll("nav button").forEach(b => b.onclick = () => show(b.dataset.id));
+  document.querySelectorAll(".admin-only").forEach(e => e.style.display = me.role === "admin" ? "" : "none");
+  show("overview");
+}
+$("loginBtn").onclick = login; $("logout").onclick = logout; $("whStatus").onchange = () => loadWebhooks(1);
+$("replayDead").onclick = async () => { const r = await api("/api/admin/webhooks/replay-dead", {method: "POST"}); $("whMsg").textContent = `Replayed ${r.replayed}: ${r.processed} processed, ${r.still_failing} still failing`; loadWebhooks(1); };
+if (token) start().catch(logout);
+</script>
+</body>
+</html>
