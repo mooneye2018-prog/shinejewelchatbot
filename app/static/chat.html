@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Chat</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,Arial,sans-serif;background:#f6f6f7;color:#111;height:100vh;display:flex}
+  #auth{margin:auto;background:#fff;padding:28px;border-radius:12px;box-shadow:0 4px 20px rgba(0,0,0,.08);width:320px}
+  #auth input{width:100%;padding:10px;margin:6px 0;border:1px solid #ddd;border-radius:8px}
+  button{background:#111;color:#fff;border:0;border-radius:8px;padding:10px 14px;cursor:pointer}
+  button.link{background:none;color:#555;padding:4px}
+  #app{display:none;flex:1;height:100vh}
+  aside{width:260px;background:#fff;border-right:1px solid #eee;display:flex;flex-direction:column}
+  aside ul{list-style:none;margin:0;padding:0;overflow:auto;flex:1}
+  aside li{padding:10px 14px;cursor:pointer;border-bottom:1px solid #f2f2f2;font-size:14px;display:flex;justify-content:space-between}
+  aside li.active{background:#f0f0f0;font-weight:600}
+  main{flex:1;display:flex;flex-direction:column}
+  #msgs{flex:1;overflow:auto;padding:20px}
+  .m{max-width:720px;margin:8px auto;padding:10px 14px;border-radius:12px;white-space:pre-wrap;line-height:1.45}
+  .user{background:#111;color:#fff;margin-left:auto;max-width:520px}
+  .assistant{background:#fff;border:1px solid #eee}
+  form#send{display:flex;gap:8px;padding:14px;border-top:1px solid #eee;background:#fff}
+  #input{flex:1;padding:12px;border:1px solid #ddd;border-radius:8px;font-size:15px}
+  #status{font-size:12px;color:#777;padding:0 14px 8px;background:#fff}
+  .err{color:#b00020;font-size:13px;margin-top:6px}
+</style>
+</head>
+<body>
+<div id="auth">
+  <h2 style="margin-top:0">AI Chat</h2>
+  <input id="email" type="email" placeholder="Email">
+  <input id="password" type="password" placeholder="Password (min 8 characters)">
+  <button id="loginBtn">Log in</button> <button class="link" id="regBtn">Create account</button>
+  <div class="err" id="authErr"></div>
+</div>
+<div id="app">
+  <aside>
+    <div style="padding:12px"><button id="newBtn" style="width:100%">+ New chat</button></div>
+    <ul id="convs"></ul>
+    <div style="padding:10px;font-size:12px;color:#777"><span id="who"></span> · <button class="link" id="logout">Log out</button></div>
+  </aside>
+  <main>
+    <div id="msgs"></div>
+    <div id="status"></div>
+    <form id="send"><input id="input" placeholder="Type a message..." maxlength="4000" autocomplete="off"><button>Send</button></form>
+  </main>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let token = localStorage.getItem("token"), current = null, busy = false;
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {...opts, headers: {"Content-Type": "application/json",
+    ...(token ? {Authorization: "Bearer " + token} : {}), ...(opts.headers || {})}});
+  if (res.status === 401) { logout(); throw new Error("Please log in again"); }
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(typeof e.detail === "string" ? e.detail : "Request failed (" + res.status + ")"); }
+  return res.status === 204 ? null : res;
+}
+async function auth(register) {
+  $("authErr").textContent = "";
+  const body = JSON.stringify({email: $("email").value, password: $("password").value});
+  try {
+    if (register) await api("/api/auth/register", {method: "POST", body});
+    const r = await (await api("/api/auth/login", {method: "POST", body})).json();
+    token = r.access_token; localStorage.setItem("token", token); start();
+  } catch (e) { $("authErr").textContent = e.message; }
+}
+function logout() { token = null; localStorage.removeItem("token"); $("app").style.display = "none"; $("auth").style.display = "block"; }
+async function start() {
+  const me = await (await api("/api/auth/me")).json();
+  $("who").textContent = me.email; $("auth").style.display = "none"; $("app").style.display = "flex";
+  await loadConvs(); refreshLimit();
+}
+async function loadConvs() {
+  const list = await (await api("/api/chat/conversations")).json();
+  $("convs").innerHTML = "";
+  list.forEach(c => {
+    const li = document.createElement("li"); li.textContent = c.title; li.className = c.id === current ? "active" : "";
+    li.onclick = () => openConv(c.id);
+    const del = document.createElement("button"); del.className = "link"; del.textContent = "×";
+    del.onclick = async ev => { ev.stopPropagation(); await api("/api/chat/conversations/" + c.id, {method: "DELETE"}); if (current === c.id) { current = null; $("msgs").innerHTML = ""; } loadConvs(); };
+    li.appendChild(del); $("convs").appendChild(li);
+  });
+}
+function bubble(role, text) { const d = document.createElement("div"); d.className = "m " + role; d.textContent = text; $("msgs").appendChild(d); $("msgs").scrollTop = 1e9; return d; }
+async function openConv(id) {
+  current = id; $("msgs").innerHTML = "";
+  (await (await api(`/api/chat/conversations/${id}/messages`)).json()).forEach(m => bubble(m.role, m.content));
+  loadConvs();
+}
+async function refreshLimit() {
+  const r = await (await api("/api/chat/rate-limit")).json();
+  $("status").textContent = r.per_day_limit ? `Messages used: ${r.per_minute_used}/${r.per_minute_limit} this minute · ${r.per_day_used}/${r.per_day_limit} today` : "";
+}
+$("send").onsubmit = async e => {
+  e.preventDefault(); if (busy) return;
+  const text = $("input").value.trim(); if (!text) return;
+  busy = true; $("input").value = "";
+  try {
+    if (!current) { current = (await (await api("/api/chat/conversations", {method: "POST", body: "{}"})).json()).id; }
+    bubble("user", text); const out = bubble("assistant", "…");
+    const res = await api(`/api/chat/conversations/${current}/messages`, {method: "POST", body: JSON.stringify({content: text})});
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = "", acc = "";
+    while (true) {
+      const {done, value} = await reader.read(); if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let i; while ((i = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 2);
+        if (!line.startsWith("data:")) continue;
+        const ev = JSON.parse(line.slice(5));
+        if (ev.delta) { acc += ev.delta; out.textContent = acc; $("msgs").scrollTop = 1e9; }
+        if (ev.error) out.textContent = (acc ? acc + "\n\n" : "") + "⚠ " + ev.error;
+      }
+    }
+  } catch (err) { bubble("assistant", "⚠ " + err.message); }
+  busy = false; loadConvs(); refreshLimit();
+};
+$("loginBtn").onclick = () => auth(false); $("regBtn").onclick = () => auth(true);
+$("newBtn").onclick = () => { current = null; $("msgs").innerHTML = ""; loadConvs(); };
+$("logout").onclick = logout;
+if (token) start().catch(logout);
+</script>
+</body>
+</html>
