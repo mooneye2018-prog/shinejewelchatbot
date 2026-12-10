@@ -13,7 +13,7 @@ from .config import get_settings
 from .db import SessionLocal
 from .models import User
 from .routers import admin, auth, chat, webhooks
-from .security import hash_password
+from .security import hash_password, verify_password
 from .webhook_processing import retry_worker
 
 logging.basicConfig(level=logging.INFO)
@@ -22,16 +22,20 @@ STATIC = Path(__file__).parent / "static"
 
 
 def bootstrap_admin() -> None:
-    """Create (or promote) the first admin from ADMIN_EMAIL / ADMIN_PASSWORD."""
+    """Create the admin from ADMIN_EMAIL / ADMIN_PASSWORD, or bring an existing one in line with them.
+    Changing ADMIN_PASSWORD on Railway and redeploying resets the admin's password."""
     if not (settings.admin_email and settings.admin_password):
         return
     with SessionLocal() as db:
-        email = settings.admin_email.lower()
+        email = settings.admin_email.strip().lower()
+        password = settings.admin_password.strip()
         user = db.scalar(select(User).where(User.email == email))
         if user is None:
-            db.add(User(email=email, password_hash=hash_password(settings.admin_password), role="admin"))
-        elif user.role != "admin":
-            user.role = "admin"
+            db.add(User(email=email, password_hash=hash_password(password), role="admin"))
+        else:
+            user.role, user.is_active = "admin", True
+            if not verify_password(password, user.password_hash):
+                user.password_hash = hash_password(password)
         db.commit()
 
 
